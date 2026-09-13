@@ -142,7 +142,17 @@ for item in data:
 
     # Update requirements.txt
     log "Updating requirements.txt"
-    pip freeze > requirements.txt
+    # SI-116: NEVER blind-freeze. A full freeze captures transitive drift
+    # (phantom pins the resolver rejects) and '-e <repo>' lines (break CI
+    # runners). Gate the new pin set through the resolver BEFORE accepting.
+    cp requirements.txt requirements.txt.pre-maint
+    pip freeze | grep -v '^-e ' > requirements.txt
+    if ! uv pip install --dry-run -r requirements.txt >/dev/null 2>&1; then
+        log "RESOLVER GATE FAILED — new pins unsatisfiable; restoring previous requirements.txt"
+        mv requirements.txt.pre-maint requirements.txt
+    else
+        rm -f requirements.txt.pre-maint
+    fi
 
     # SI-111 guard: restore protected pins that pip freeze may have drifted.
     # These are deliberate exact pins — auto-upgrades are never allowed.
