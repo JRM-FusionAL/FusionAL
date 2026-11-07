@@ -66,3 +66,51 @@ def test_generated_server_names_are_argv_safe():
         assert _SAFE_SERVER_NAME.fullmatch(_slugify_server_name(prompt))
     for raw in ["-x-mcp", "a:b-mcp", "a,b-mcp", "a b-mcp", "A-mcp"]:
         assert not _SAFE_SERVER_NAME.fullmatch(raw)
+
+
+def test_generated_network_must_be_internal(monkeypatch):
+    import core.main as m
+
+    calls = []
+
+    async def fake_docker(*args, timeout=15):
+        calls.append(args)
+        return 0, "false", ""
+
+    monkeypatch.setattr(m, "_docker", fake_docker)
+    import pytest
+
+    with pytest.raises(RuntimeError, match="not internal"):
+        asyncio.run(m._ensure_generated_network())
+    assert not any(a[:2] == ("network", "create") for a in calls)
+
+
+def test_generated_network_is_created_internal(monkeypatch):
+    import core.main as m
+
+    calls = []
+    state = {"exists": False}
+
+    async def fake_docker(*args, timeout=15):
+        calls.append(args)
+        if args[:2] == ("network", "inspect"):
+            return (0, "true", "") if state["exists"] else (1, "", "no such network")
+        if args[:2] == ("network", "create"):
+            state["exists"] = True
+            return 0, "id", ""
+        raise AssertionError(args)
+
+    monkeypatch.setattr(m, "_docker", fake_docker)
+    assert asyncio.run(m._ensure_generated_network()) == "fusional-generated"
+    create = next(a for a in calls if a[:2] == ("network", "create"))
+    assert "--internal" in create
+
+
+def test_generated_network_name_is_validated(monkeypatch):
+    import pytest
+
+    import core.main as m
+
+    monkeypatch.setenv("FUSIONAL_GENERATED_NETWORK", "--privileged")
+    with pytest.raises(RuntimeError):
+        m._generated_network_name()

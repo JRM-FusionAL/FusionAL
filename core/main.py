@@ -290,6 +290,57 @@ def _slugify_server_name(prompt: str) -> str:
     return slug[:80]
 
 
+_GENERATED_NETWORK_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$")
+
+
+def _generated_network_name() -> str:
+    name = os.getenv("FUSIONAL_GENERATED_NETWORK", "fusional-generated")
+    if not _GENERATED_NETWORK_RE.fullmatch(name):
+        raise RuntimeError("Invalid FUSIONAL_GENERATED_NETWORK")
+    return name
+
+
+async def _docker(*args: str, timeout: float = 15) -> tuple[int, str, str]:
+    proc = await asyncio.create_subprocess_exec(
+        "docker", *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+    )
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except TimeoutError:
+        proc.kill()
+        await proc.wait()
+        raise RuntimeError(f"docker {args[0]} timed out")
+    return proc.returncode, out.decode(errors="ignore").strip(), err.decode(errors="ignore").strip()
+
+
+async def _ensure_generated_network() -> str:
+    """Return the sandbox network name, creating it as --internal if missing.
+
+    Refuses to run if a network with that name exists but is not internal,
+    so generated code never gets a route to the internet or the LAN.
+    """
+    name = _generated_network_name()
+    rc, out, _ = await _docker("network", "inspect", "-f", "{{.Internal}}", name)
+    if rc != 0:
+        rc, _, err = await _docker("network", "create", "--driver", "bridge", "--internal", name)
+        if rc != 0:
+            raise RuntimeError(f"Could not create sandbox network: {err[:300]}")
+        rc, out, _ = await _docker("network", "inspect", "-f", "{{.Internal}}", name)
+    if rc != 0 or out != "true":
+        raise RuntimeError(f"Sandbox network {name!r} exists but is not internal; refusing to start")
+    return name
+
+
+async def _generated_container_ip(container_name: str, network: str) -> str:
+    import ipaddress
+
+    fmt = "{{(index .NetworkSettings.Networks \"" + network + "\").IPAddress}}"
+    rc, out, err = await _docker("inspect", "-f", fmt, container_name)
+    if rc != 0:
+        raise RuntimeError(f"Could not inspect sandbox container: {err[:300]}")
+    return str(ipaddress.ip_address(out))
+
+
 def _find_available_port(start: int = 8200, end: int = 8299) -> int:
     for port in range(start, end + 1):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
@@ -486,6 +537,7 @@ async def generate(req: GenerateRequest, _auth_dep=Depends(_auth), _rate_dep=Dep
         if not _SAFE_SERVER_NAME.fullmatch(server_name):
             raise HTTPException(status_code=400, detail="Invalid generated server name")
         container_name = f"fusional-generated-{server_name}"[:63]
+        network = await _ensure_generated_network()
         command = [
             "docker", "run", "-d", "--restart", "unless-stopped",
             "--name", container_name, "--read-only",
@@ -493,7 +545,9 @@ async def generate(req: GenerateRequest, _auth_dep=Depends(_auth), _rate_dep=Dep
             "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "--pids-limit", "64", "--memory", "512m", "--cpus", "1",
             "--user", "1000:1000",
-            "--network", "bridge", "-p", f"127.0.0.1:{port}:{port}",
+            # Internal network: no route out (no internet, no LAN). No -p:
+            # the host reaches the container directly on its bridge IP.
+            "--network", network,
             "-v", f"{script_path}:/work/generated_server.py:ro",
             "-e", f"PORT={port}", "-e", "PYTHONDONTWRITEBYTECODE=1",
             os.getenv("FUSIONAL_GENERATED_IMAGE", "fusional:latest"),
@@ -515,11 +569,13 @@ async def generate(req: GenerateRequest, _auth_dep=Depends(_auth), _rate_dep=Dep
         container_id = stdout.decode().strip()
 
         healthy = False
+        container_ip = None
         try:
+            container_ip = await _generated_container_ip(container_name, network)
             async with aiohttp.ClientSession() as session:
                 for _ in range(20):
                     try:
-                        async with session.get(f"http://127.0.0.1:{port}/health", timeout=aiohttp.ClientTimeout(total=1)) as response:
+                        async with session.get(f"http://{container_ip}:{port}/health", timeout=aiohttp.ClientTimeout(total=1)) as response:
                             if response.status == 200:
                                 healthy = True
                                 break
@@ -540,10 +596,13 @@ async def generate(req: GenerateRequest, _auth_dep=Depends(_auth), _rate_dep=Dep
 
         REGISTRY[server_name] = {
             "description": req.prompt,
-            "url": f"http://localhost:{port}",
+            # Container IP on the internal network; it can change if Docker
+            # restarts the container, so re-run /generate after a daemon restart.
+            "url": f"http://{container_ip}:{port}",
             "metadata": {
                 "tools": tools,
                 "port": port,
+                "network": network,
                 "container_id": container_id,
                 "sandbox": True,
                 "source": "generated",
