@@ -134,17 +134,8 @@ if os.path.isdir(_wk_dir):
     app.mount("/.well-known", StaticFiles(directory=_wk_dir), name="well-known")
 
 
-def _auth():
-    pass
-
-
-def _rate():
-    pass
-
-
-if _SECURITY_ENABLED:
-    _auth = verify_api_key
-    _rate = enforce_rate_limit
+_auth = verify_api_key
+_rate = enforce_rate_limit
 
 
 # ── Models ───────────────────────────────────────────────────────────��[...]
