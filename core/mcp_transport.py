@@ -14,8 +14,10 @@ Proxied tools (registered at startup from REGISTRY):
 """
 
 import asyncio
+import ipaddress
 import logging
 import os
+import re
 import time
 from typing import Any
 from urllib.parse import urlsplit
@@ -43,26 +45,50 @@ _PROTECTED_SHOWCASE = {
     "content-automation-mcp", "github-mcp-safe", "intelligence-mcp",
 }
 
+# Secret values are supplied only by role-specific environment variables. The
+# corresponding origin variable is a separate operator approval and must match
+# the selected registry URL exactly (scheme, host, and port).
+_SHOWCASE_CREDENTIALS = {
+    "business-intelligence-mcp": ("FUSIONAL_BI_READ_KEY", "FUSIONAL_BI_ORIGIN"),
+    "api-integration-hub": ("FUSIONAL_API_READ_KEY", "FUSIONAL_API_ORIGIN"),
+    "content-automation-mcp": ("FUSIONAL_CONTENT_READ_KEY", "FUSIONAL_CONTENT_ORIGIN"),
+    "github-mcp-safe": ("FUSIONAL_GITHUB_READ_KEY", "FUSIONAL_GITHUB_ORIGIN"),
+    "intelligence-mcp": ("FUSIONAL_INTELLIGENCE_READ_KEY", "FUSIONAL_INTELLIGENCE_ORIGIN"),
+}
+_SHOWCASE_WRITE_KEYS = {
+    "api-integration-hub": "FUSIONAL_API_WRITE_KEY",
+    "github-mcp-safe": "FUSIONAL_GITHUB_WRITE_KEY",
+}
+_SHOWCASE_TOOL_ROLES = {
+    "business-intelligence-mcp": {"nl_query": "read"},
+    "api-integration-hub": {
+        "stripe_customer_lookup": "read",
+        "send_slack_message": "write", "slack_send": "write",
+        "create_issue_and_optionally_notify": "write", "github_create_issue": "write",
+    },
+    "content-automation-mcp": {
+        "scrape_article": "read", "scrape_links": "read", "scrape_tables": "read", "parse_rss": "read",
+    },
+    "github-mcp-safe": {
+        "list_issues": "read", "bulk_analyze_issues": "read", "get_rate_limit_status": "read",
+        "create_issue": "write",
+    },
+    # These four tools only read curated definitions or fetch public-source data.
+    "intelligence-mcp": {
+        "intelligence_get_hot_topics": "read",
+        "intelligence_find_business_leads": "read",
+        "intelligence_get_trending_repos": "read",
+        "intelligence_daily_pulse": "read",
+    },
+}
+
 
 # Recall is owner-only: it takes a bearer key and only its read tools are proxied.
 _RECALL_SERVER = "fusional-recall"
 _RECALL_ORIGINS = frozenset({"http://127.0.0.1:8107", "http://host.docker.internal:8107"})
 # Explicit allowlist per upstream; a new upstream tool (e.g. a write tool) is
 # NOT exposed until it is added here.
-_GITHUB_SERVER = "github-mcp-safe"
-_INTEL_SERVER = "intelligence-mcp"
-_SCOPED_READERS = {
-    _GITHUB_SERVER: ("http://127.0.0.1:8105", "FUSIONAL_GITHUB_ORIGIN", "FUSIONAL_GITHUB_READ_KEY"),
-    _INTEL_SERVER: ("http://127.0.0.1:8104", "FUSIONAL_INTELLIGENCE_ORIGIN", "FUSIONAL_INTELLIGENCE_READ_KEY"),
-}
-_TOOL_ALLOWLIST = {
-    _RECALL_SERVER: frozenset({"recall", "get", "list_recent", "verify"}),
-    _INTEL_SERVER: frozenset({
-        "intelligence_get_hot_topics", "intelligence_find_business_leads",
-        "intelligence_get_trending_repos", "intelligence_daily_pulse",
-    }),
-    _GITHUB_SERVER: frozenset({"list_issues", "bulk_analyze_issues", "get_rate_limit_status"}),
-}
+_TOOL_ALLOWLIST = {_RECALL_SERVER: frozenset({"recall", "get", "list_recent", "verify"})}
 _recall_key_warned = False
 
 
@@ -73,28 +99,76 @@ def _tool_allowed(server_name: str, tool_name: str) -> bool:
 
 def _origin(url: str) -> str:
     p = urlsplit(url)
-    return f"{p.scheme}://{p.netloc}".lower()
+    if p.scheme not in {"http", "https"} or not p.hostname or p.username or p.password:
+        return ""
+    try:
+        port = p.port
+    except ValueError:
+        return ""
+    host = p.hostname.lower()
+    if "%" in host or any(char.isspace() or ord(char) < 33 for char in host):
+        return ""
+    if ":" in host:
+        try:
+            host = ipaddress.ip_address(host).compressed
+        except ValueError:
+            return ""
+    else:
+        try:
+            host = host.encode("idna").decode("ascii").lower()
+        except UnicodeError:
+            return ""
+        label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+        if not re.fullmatch(rf"{label}(?:\.{label})*", host) or len(host) > 253:
+            return ""
+    default_port = (p.scheme == "http" and port == 80) or (p.scheme == "https" and port == 443)
+    authority = f"[{host}]" if ":" in host else host
+    return f"{p.scheme.lower()}://{authority}{'' if port is None or default_port else f':{port}'}"
 
 
-def _downstream_client(server_name: str, timeout: float, mcp_url: str | None = None) -> httpx.AsyncClient:
+def _showcase_access(server_name: str, mcp_url: str | None, access: str = "read") -> dict[str, str]:
+    """Resolve a role credential only after exact-origin and tool-role checks."""
+    if server_name not in _PROTECTED_SHOWCASE:
+        return {}
+    configured = _SHOWCASE_CREDENTIALS.get(server_name)
+    if not configured or not mcp_url:
+        raise RuntimeError(f"No approved credential origin configured for {server_name}")
+    read_env, origin_env = configured
+    approved_text = os.getenv(origin_env, "").strip()
+    approved_parts = urlsplit(approved_text)
+    if approved_parts.path not in {"", "/"} or approved_parts.query or approved_parts.fragment:
+        raise RuntimeError(f"Configured value must be an origin for {server_name}")
+    expected_origin = _origin(approved_text)
+    actual_origin = _origin(mcp_url)
+    if not expected_origin or actual_origin != expected_origin:
+        raise RuntimeError(f"Downstream origin is not approved for {server_name}")
+    key_env = read_env
+    if access == "write":
+        key_env = _SHOWCASE_WRITE_KEYS.get(server_name, "")
+        if not key_env:
+            raise RuntimeError(f"Write access is not configured for {server_name}")
+    key = os.getenv(key_env, "").strip()
+    if not key:
+        raise RuntimeError(f"{key_env} is required for {server_name}")
+    return {"X-API-Key": key}
+
+
+def _tool_access(server_name: str, tool_name: str) -> str:
+    """Known tools default to read only; unknown protected tools are denied."""
+    if server_name not in _PROTECTED_SHOWCASE:
+        return "read"
+    access = _SHOWCASE_TOOL_ROLES.get(server_name, {}).get(tool_name)
+    if access is None:
+        raise PermissionError(f"tool has no approved access role: {server_name}/{tool_name}")
+    return access
+
+
+def _downstream_client(server_name: str, timeout: float, mcp_url: str | None = None, access: str = "read") -> httpx.AsyncClient:
     global _recall_key_warned
     headers = {}
-    follow_redirects = True
-    if server_name in _SCOPED_READERS:
-        origin, origin_var, read_var = _SCOPED_READERS[server_name]
-        if os.getenv(origin_var) != origin or mcp_url != f"{origin}/mcp/":
-            raise RuntimeError(f"{server_name} receiver origin or MCP endpoint is not approved")
-        key = os.getenv(read_var, "").strip()
-        if not key:
-            raise RuntimeError(f"{read_var} is required for {server_name}")
-        return httpx.AsyncClient(
-            timeout=timeout, follow_redirects=False, trust_env=False, headers={"X-API-Key": key},
-        )
+    follow_redirects = server_name not in _PROTECTED_SHOWCASE and server_name != _RECALL_SERVER
     if server_name in _PROTECTED_SHOWCASE:
-        key = os.getenv("SHOWCASE_MCP_API_KEY", "").strip()
-        if not key:
-            raise RuntimeError("SHOWCASE_MCP_API_KEY is required for showcase proxy tools")
-        headers["X-API-Key"] = key
+        headers.update(_showcase_access(server_name, mcp_url, access))
     elif server_name == _RECALL_SERVER:
         # Never follow redirects: the credential must not leave the exact origin.
         follow_redirects = False
@@ -255,13 +329,14 @@ def _make_proxy_fn(mcp_url: str, tool_name: str, proxied_name: str, server_name:
     async def proxy(**kwargs: Any) -> dict:
         if not _tool_allowed(server_name, tool_name):
             raise PermissionError(f"tool not exposed by gateway: {proxied_name}")
+        access = _tool_access(server_name, tool_name)
         t0 = time.monotonic()
         status = "success"
         error_str = ""
         epistemic_meta: dict | None = None
         try:
             async with (
-                streamable_http_client(mcp_url, http_client=_downstream_client(server_name, 30.0, mcp_url)) as (read, write, _),
+                streamable_http_client(mcp_url, http_client=_downstream_client(server_name, 30.0, mcp_url, access)) as (read, write, _),
                 ClientSession(read, write) as session,
             ):
                 await session.initialize()
@@ -352,7 +427,7 @@ async def register_downstream_tools(registry: dict) -> None:
         if not base_url:
             continue
 
-        mcp_url = base_url + ("/mcp/" if server_name in _SCOPED_READERS else "/mcp")
+        mcp_url = base_url + "/mcp"
         namespace = _server_namespace(server_name)
 
         try:
@@ -381,6 +456,12 @@ async def register_downstream_tools(registry: dict) -> None:
             for tool in tools_result.tools:
                 if not _tool_allowed(server_name, tool.name):
                     continue
+                if server_name in _PROTECTED_SHOWCASE:
+                    try:
+                        _tool_access(server_name, tool.name)
+                    except PermissionError:
+                        logger.warning("proxy.skip_tool server=%s tool=%s reason=unclassified", server_name, tool.name)
+                        continue
                 proxied_name = _proxy_tool_name(namespace, tool.name)
                 if proxied_name in existing_names:
                     continue
