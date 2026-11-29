@@ -18,6 +18,7 @@ import logging
 import os
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from mcp import ClientSession
@@ -43,14 +44,47 @@ _PROTECTED_SHOWCASE = {
 }
 
 
-def _downstream_client(server_name: str, timeout: float) -> httpx.AsyncClient:
+# Recall is owner-only: it takes a bearer key and only its read tools are proxied.
+_RECALL_SERVER = "fusional-recall"
+_RECALL_ORIGINS = frozenset({"http://127.0.0.1:8107", "http://host.docker.internal:8107"})
+# Explicit allowlist per upstream; a new upstream tool (e.g. a write tool) is
+# NOT exposed until it is added here.
+_TOOL_ALLOWLIST = {_RECALL_SERVER: frozenset({"recall", "get", "list_recent", "verify"})}
+_recall_key_warned = False
+
+
+def _tool_allowed(server_name: str, tool_name: str) -> bool:
+    allowed = _TOOL_ALLOWLIST.get(server_name)
+    return allowed is None or tool_name in allowed
+
+
+def _origin(url: str) -> str:
+    p = urlsplit(url)
+    return f"{p.scheme}://{p.netloc}".lower()
+
+
+def _downstream_client(server_name: str, timeout: float, mcp_url: str | None = None) -> httpx.AsyncClient:
+    global _recall_key_warned
     headers = {}
+    follow_redirects = True
     if server_name in _PROTECTED_SHOWCASE:
         key = os.getenv("SHOWCASE_MCP_API_KEY", "").strip()
         if not key:
             raise RuntimeError("SHOWCASE_MCP_API_KEY is required for showcase proxy tools")
         headers["X-API-Key"] = key
-    return httpx.AsyncClient(timeout=timeout, follow_redirects=True, headers=headers)
+    elif server_name == _RECALL_SERVER:
+        # Never follow redirects: the credential must not leave the exact origin.
+        follow_redirects = False
+        if mcp_url and _origin(mcp_url) in _RECALL_ORIGINS:
+            key = os.getenv("RECALL_API_KEY", "").strip()
+            if key:
+                headers["Authorization"] = f"Bearer {key}"
+            elif not _recall_key_warned:
+                _recall_key_warned = True
+                logger.warning("proxy.recall RECALL_API_KEY is not set; Recall requests will be unauthenticated")
+        else:
+            logger.warning("proxy.recall origin is not the expected Recall origin; no credential sent")
+    return httpx.AsyncClient(timeout=timeout, follow_redirects=follow_redirects, headers=headers)
 
 mcp = FastMCP(
     "fusional",
@@ -196,13 +230,15 @@ def _make_proxy_fn(mcp_url: str, tool_name: str, proxied_name: str, server_name:
     """Return an async function that proxies calls to a downstream MCP tool."""
 
     async def proxy(**kwargs: Any) -> dict:
+        if not _tool_allowed(server_name, tool_name):
+            raise PermissionError(f"tool not exposed by gateway: {proxied_name}")
         t0 = time.monotonic()
         status = "success"
         error_str = ""
         epistemic_meta: dict | None = None
         try:
             async with (
-                streamable_http_client(mcp_url, http_client=_downstream_client(server_name, 30.0)) as (read, write, _),
+                streamable_http_client(mcp_url, http_client=_downstream_client(server_name, 30.0, mcp_url)) as (read, write, _),
                 ClientSession(read, write) as session,
             ):
                 await session.initialize()
@@ -304,7 +340,7 @@ async def register_downstream_tools(registry: dict) -> None:
             for attempt in range(2):
                 try:
                     async with (
-                        streamable_http_client(mcp_url, http_client=_downstream_client(server_name, 5.0)) as (read, write, _),
+                        streamable_http_client(mcp_url, http_client=_downstream_client(server_name, 5.0, mcp_url)) as (read, write, _),
                         ClientSession(read, write) as session,
                     ):
                         await session.initialize()
@@ -320,6 +356,8 @@ async def register_downstream_tools(registry: dict) -> None:
 
             registered = 0
             for tool in tools_result.tools:
+                if not _tool_allowed(server_name, tool.name):
+                    continue
                 proxied_name = _proxy_tool_name(namespace, tool.name)
                 if proxied_name in existing_names:
                     continue
