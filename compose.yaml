@@ -67,6 +67,8 @@ services:
       - COMMANDER_WRITE_ROOTS=/data/scratch
       - DEFAULT_SHELL=/bin/bash
       # Separate key from `commander`; empty makes the server refuse to start.
+      # Export COMMANDER_EXEC_API_KEY in the shell or pass a separate --env-file;
+      # do NOT put it in the repo-root .env (that file is also the gateway's env_file).
       - COMMANDER_API_KEY=${COMMANDER_EXEC_API_KEY:-}
     volumes:
       # Pre-create it, owned by uid 1000 (the container user), e.g.

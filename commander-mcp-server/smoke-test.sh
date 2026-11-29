@@ -56,9 +56,9 @@ case " $TOOLS " in *" proc_start "*) HAS_PROC=1;; esac
 if [ "$HAS_PROC" = 1 ]; then
   if [ "$COUNT" = "21" ]; then pass "exec profile: 21 tools registered"; else fail "exec profile: expected 21 tools, got '$COUNT'"; fi
 elif [ "$HAS_WRITE" = 1 ]; then
-  if [ "$COUNT" = "10" ]; then pass "write profile: 10 tools, no process tools"; else fail "write profile: expected 10 tools, got '$COUNT'"; fi
+  if [ "$COUNT" = "12" ]; then pass "write profile: 12 tools, no process tools"; else fail "write profile: expected 12 tools, got '$COUNT'"; fi
 else
-  if [ "$COUNT" = "7" ]; then pass "inspect profile: 7 read-only tools, no write or process tools"; else fail "inspect profile: expected 7 tools, got '$COUNT' ($TOOLS)"; fi
+  if [ "$COUNT" = "8" ]; then pass "inspect profile: 8 tools (6 read-only file tools + 2 config), no write or process tools"; else fail "inspect profile: expected 8 tools, got '$COUNT' ($TOOLS)"; fi
 fi
 
 echo "[4] Path escape is denied"

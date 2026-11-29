@@ -1,7 +1,8 @@
-# Commander services to merge into your FusionAL compose.yaml. This mirrors the
-# `commander` and `commander-exec` services in the repo's compose.yaml; keep the
-# two in step. Ports here follow the 8108 convention (8109 for exec); the repo
-# compose file publishes 8118/8119.
+# Standalone compose file for this directory, and service blocks to merge into
+# the repo compose.yaml. Paths below are relative to this file's directory;
+# adjust them to the repo root when copying the blocks. Keep this file and the
+# repo compose.yaml in step. Ports here follow the 8108 convention (8109 for
+# exec); the repo compose file publishes 8118/8119.
 #
 # TWO TRUST LEVELS, EXPLICIT MOUNTS
 #   commander       inspect profile: READ-ONLY mount, no write tools, no shell.
@@ -22,14 +23,14 @@
 services:
   commander:
     build:
-      context: ./commander-mcp-server
+      context: .
       dockerfile: Dockerfile
     container_name: fusional-commander
     restart: unless-stopped
     ports:
       - "127.0.0.1:8108:8108"
     env_file:
-      - ./commander-mcp-server/.env # COMMANDER_API_KEY
+      - ./.env # COMMANDER_API_KEY
     environment:
       - TRANSPORT=http
       - PORT=8108
@@ -40,7 +41,7 @@ services:
       - ALLOWED_ROOT=/data/read
     volumes:
       - type: bind
-        source: ${COMMANDER_READ_DIR:-./commander-mcp-server/.set-COMMANDER_READ_DIR}
+        source: ${COMMANDER_READ_DIR:-./.set-COMMANDER_READ_DIR}
         target: /data/read
         read_only: true
         bind:
@@ -58,7 +59,7 @@ services:
   commander-exec:
     profiles: ["commander-exec"]
     build:
-      context: ./commander-mcp-server
+      context: .
       dockerfile: Dockerfile
     container_name: fusional-commander-exec
     restart: unless-stopped
@@ -74,13 +75,15 @@ services:
       - ALLOWED_ROOT=/data/scratch
       - COMMANDER_WRITE_ROOTS=/data/scratch
       - DEFAULT_SHELL=/bin/bash
+      # Separate key from `commander`; empty makes the server refuse to start.
+      # Export it in the shell or pass a separate --env-file, never the gateway's .env.
       - COMMANDER_API_KEY=${COMMANDER_EXEC_API_KEY:-}
       # Optional extra names (never secret-looking) children may inherit:
       # - COMMANDER_CHILD_ENV_ALLOW=LC_MESSAGES
     volumes:
       # install -d -m 700 -o 1000 -g 1000 "$COMMANDER_SCRATCH_DIR"
       - type: bind
-        source: ${COMMANDER_SCRATCH_DIR:-./commander-mcp-server/.set-COMMANDER_SCRATCH_DIR}
+        source: ${COMMANDER_SCRATCH_DIR:-./.set-COMMANDER_SCRATCH_DIR}
         target: /data/scratch
         bind:
           create_host_path: false

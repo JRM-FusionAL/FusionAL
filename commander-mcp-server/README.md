@@ -62,7 +62,7 @@ timeout/kill semantics, interactive stdin/stdout) before delivery — see
 
    | Profile | Tools | Writes | Processes |
    |---|---|---|---|
-   | `inspect` (HTTP default) | 7 read-only file tools + `config_get`, `config_set_allowed_directories` | none | none |
+   | `inspect` (HTTP default) | 6 read-only file tools + `config_get`, `config_set_allowed_directories` | none | none |
    | `write` | + `fs_write_file`, `fs_edit_block`, `fs_create_directory`, `fs_move_file` | only inside `COMMANDER_WRITE_ROOTS` | none |
    | `exec` | + all `proc_*` tools, `config_add_blocked_command_pattern` | only inside `COMMANDER_WRITE_ROOTS` | yes |
 
