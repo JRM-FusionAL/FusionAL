@@ -151,3 +151,21 @@ def test_github_stage_only_registers_reviewed_reads(monkeypatch):
     fn = mt._make_proxy_fn(origin + "/mcp/", "create_issue", "github_create_issue", "github-mcp-safe")
     with pytest.raises(PermissionError):
         asyncio.run(fn())
+
+
+def test_intelligence_reader_cannot_use_other_receivers_or_shared_key(monkeypatch):
+    origin = "http://127.0.0.1:8104"
+    monkeypatch.setenv("FUSIONAL_INTELLIGENCE_ORIGIN", origin)
+    monkeypatch.setenv("FUSIONAL_INTELLIGENCE_READ_KEY", "intel-reader-fixture")
+    client = mt._downstream_client("intelligence-mcp", 5, origin + "/mcp/")
+    try:
+        assert client.headers["x-api-key"] == "intel-reader-fixture"
+        assert not client.follow_redirects and not client.trust_env
+    finally:
+        asyncio.run(client.aclose())
+    with pytest.raises(RuntimeError, match="not approved"):
+        mt._downstream_client("intelligence-mcp", 5, "http://127.0.0.1:8105/mcp/")
+    monkeypatch.delenv("FUSIONAL_INTELLIGENCE_READ_KEY")
+    with pytest.raises(RuntimeError, match="FUSIONAL_INTELLIGENCE_READ_KEY"):
+        mt._downstream_client("intelligence-mcp", 5, origin + "/mcp/")
+    assert not mt._tool_allowed("intelligence-mcp", "future_tool")

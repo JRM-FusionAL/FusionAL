@@ -50,9 +50,17 @@ _RECALL_ORIGINS = frozenset({"http://127.0.0.1:8107", "http://host.docker.intern
 # Explicit allowlist per upstream; a new upstream tool (e.g. a write tool) is
 # NOT exposed until it is added here.
 _GITHUB_SERVER = "github-mcp-safe"
-_GITHUB_ORIGIN = "http://127.0.0.1:8105"
+_INTEL_SERVER = "intelligence-mcp"
+_SCOPED_READERS = {
+    _GITHUB_SERVER: ("http://127.0.0.1:8105", "FUSIONAL_GITHUB_ORIGIN", "FUSIONAL_GITHUB_READ_KEY"),
+    _INTEL_SERVER: ("http://127.0.0.1:8104", "FUSIONAL_INTELLIGENCE_ORIGIN", "FUSIONAL_INTELLIGENCE_READ_KEY"),
+}
 _TOOL_ALLOWLIST = {
     _RECALL_SERVER: frozenset({"recall", "get", "list_recent", "verify"}),
+    _INTEL_SERVER: frozenset({
+        "intelligence_get_hot_topics", "intelligence_find_business_leads",
+        "intelligence_get_trending_repos", "intelligence_daily_pulse",
+    }),
     _GITHUB_SERVER: frozenset({"list_issues", "bulk_analyze_issues", "get_rate_limit_status"}),
 }
 _recall_key_warned = False
@@ -72,13 +80,13 @@ def _downstream_client(server_name: str, timeout: float, mcp_url: str | None = N
     global _recall_key_warned
     headers = {}
     follow_redirects = True
-    if server_name == _GITHUB_SERVER:
-        # Bind this staged credential to the native receiver and its canonical MCP path.
-        if os.getenv("FUSIONAL_GITHUB_ORIGIN") != _GITHUB_ORIGIN or mcp_url != f"{_GITHUB_ORIGIN}/mcp/":
-            raise RuntimeError("GitHub receiver origin or MCP endpoint is not approved")
-        key = os.getenv("FUSIONAL_GITHUB_READ_KEY", "").strip()
+    if server_name in _SCOPED_READERS:
+        origin, origin_var, read_var = _SCOPED_READERS[server_name]
+        if os.getenv(origin_var) != origin or mcp_url != f"{origin}/mcp/":
+            raise RuntimeError(f"{server_name} receiver origin or MCP endpoint is not approved")
+        key = os.getenv(read_var, "").strip()
         if not key:
-            raise RuntimeError("FUSIONAL_GITHUB_READ_KEY is required for the GitHub receiver")
+            raise RuntimeError(f"{read_var} is required for {server_name}")
         return httpx.AsyncClient(
             timeout=timeout, follow_redirects=False, trust_env=False, headers={"X-API-Key": key},
         )
@@ -344,7 +352,7 @@ async def register_downstream_tools(registry: dict) -> None:
         if not base_url:
             continue
 
-        mcp_url = base_url + ("/mcp/" if server_name == _GITHUB_SERVER else "/mcp")
+        mcp_url = base_url + ("/mcp/" if server_name in _SCOPED_READERS else "/mcp")
         namespace = _server_namespace(server_name)
 
         try:
