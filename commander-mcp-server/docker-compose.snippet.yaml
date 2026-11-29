@@ -1,12 +1,23 @@
-# Add this service block to /data/projects/FusionAL/compose.yaml
-# Follows the same port-mapping pattern as your other services
-# (gateway 8089->8009, bi 8101, api 8102, content 8103, intel 8104,
-# github 8105, recall 8107). This one takes 8108.
+# Commander services to merge into your FusionAL compose.yaml. This mirrors the
+# `commander` and `commander-exec` services in the repo's compose.yaml; keep the
+# two in step. Ports here follow the 8108 convention (8109 for exec); the repo
+# compose file publishes 8118/8119.
 #
-# CHOOSE THE MOUNT CAREFULLY: whatever host path you put on the left of
-# the volumes line becomes the ENTIRE reachable filesystem for this
-# server's tools. Start narrow (e.g. just the knowledge-base folder or
-# a project dir) and widen only if you actually need to.
+# TWO TRUST LEVELS, EXPLICIT MOUNTS
+#   commander       inspect profile: READ-ONLY mount, no write tools, no shell.
+#   commander-exec  exec profile (compose profile "commander-exec", opt-in):
+#                   one writable scratch directory, shell enabled, allowlisted
+#                   child environment, its own API key.
+#
+# There is no default host path. Whatever you set COMMANDER_READ_DIR /
+# COMMANDER_SCRATCH_DIR to is the ENTIRE filesystem that service can see, so
+# point them at one project or one scratch directory, never at a parent such
+# as ~/Projects. Unset variables resolve to a path that does not exist, and the
+# container then fails to start (create_host_path: false) rather than mounting
+# an empty directory.
+#
+# Networks: only `default`. Commander does not need mcp-consulting-kit_default,
+# and a shell on that network could reach those services without their keys.
 
 services:
   commander:
@@ -16,20 +27,78 @@ services:
     container_name: fusional-commander
     restart: unless-stopped
     ports:
-      - "8108:8108"
+      - "127.0.0.1:8108:8108"
+    env_file:
+      - ./commander-mcp-server/.env # COMMANDER_API_KEY
     environment:
       - TRANSPORT=http
       - PORT=8108
-      # Hard ceiling for every fs_*/proc_* tool. Container-side path —
-      # must match the right-hand side of the volume mount below.
-      - ALLOWED_ROOT=/data
-      - DEFAULT_SHELL=/bin/bash
+      - HOST=0.0.0.0
+      - COMMANDER_PROFILE=inspect
+      # Hard ceiling for every fs_* tool. Container-side path; must match the
+      # mount target below.
+      - ALLOWED_ROOT=/data/read
     volumes:
-      # Example: expose the knowledge base + FusionAL project dir only.
-      # Adjust the host-side (left) path to whatever you actually want
-      # this server able to touch.
-      - /data/projects:/data:rw
-    # If you're routing everything through the Cloudflare Tunnel like the
-    # other services, add a matching ingress rule for
-    # commander.fusional.dev -> http://commander:8108 in your tunnel config,
-    # the same way gateway.fusional.dev is wired up.
+      - type: bind
+        source: ${COMMANDER_READ_DIR:-./commander-mcp-server/.set-COMMANDER_READ_DIR}
+        target: /data/read
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - default
+
+  commander-exec:
+    profiles: ["commander-exec"]
+    build:
+      context: ./commander-mcp-server
+      dockerfile: Dockerfile
+    container_name: fusional-commander-exec
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8109:8109"
+    # No env_file on purpose: only these variables exist in the container, and
+    # child processes receive an even smaller allowlisted subset.
+    environment:
+      - TRANSPORT=http
+      - PORT=8109
+      - HOST=0.0.0.0
+      - COMMANDER_PROFILE=exec
+      - ALLOWED_ROOT=/data/scratch
+      - COMMANDER_WRITE_ROOTS=/data/scratch
+      - DEFAULT_SHELL=/bin/bash
+      - COMMANDER_API_KEY=${COMMANDER_EXEC_API_KEY:-}
+      # Optional extra names (never secret-looking) children may inherit:
+      # - COMMANDER_CHILD_ENV_ALLOW=LC_MESSAGES
+    volumes:
+      # install -d -m 700 -o 1000 -g 1000 "$COMMANDER_SCRATCH_DIR"
+      - type: bind
+        source: ${COMMANDER_SCRATCH_DIR:-./commander-mcp-server/.set-COMMANDER_SCRATCH_DIR}
+        target: /data/scratch
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - default
+
+# A "write" workflow (read a project, change only a scratch area, no shell)
+# is the same as `commander` plus COMMANDER_PROFILE=write,
+# COMMANDER_WRITE_ROOTS=/data/scratch, ALLOWED_ROOT=/data, a second bind mount
+# at /data/scratch (read-write) and the read mount at /data/read.
+#
+# If you route through the Cloudflare Tunnel like the other services, add an
+# ingress rule for the inspect service only unless you have a specific reason
+# to expose the exec service.

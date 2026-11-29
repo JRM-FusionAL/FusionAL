@@ -1,4 +1,18 @@
 services:
+  # --- Commander: filesystem (and, opt-in, shell) access for MCP clients ---
+  # Two services, two trust levels. Nothing here mounts a whole projects tree
+  # read-write, and neither service has a default host path: set the variables
+  # below (in the shell or the repo-root .env) or the service will not start.
+  #
+  #   commander       inspect profile. READ-ONLY bind mount of COMMANDER_READ_DIR
+  #                   at /data/read. No write tools, no process tools.
+  #   commander-exec  exec profile, started only with
+  #                   `docker compose --profile commander-exec up -d commander-exec`.
+  #                   Sees ONLY COMMANDER_SCRATCH_DIR (read-write) at /data/scratch;
+  #                   child processes get an allowlisted environment. Uses its own key.
+  #
+  # Neither joins mcp-consulting-kit_default: Commander does not call those
+  # services, and a shell on that network could reach them unauthenticated.
   commander:
     build:
       context: ./commander-mcp-server
@@ -8,17 +22,69 @@ services:
     ports:
       - 127.0.0.1:8118:8118
     env_file:
-      - ./commander-mcp-server/.env
+      - ./commander-mcp-server/.env # COMMANDER_API_KEY lives here
     environment:
       - TRANSPORT=http
       - PORT=8118
-      - ALLOWED_ROOT=/data
-      - DEFAULT_SHELL=/bin/bash
+      - HOST=0.0.0.0 # container side only; the host port above is loopback
+      - COMMANDER_PROFILE=inspect
+      - ALLOWED_ROOT=/data/read
     volumes:
-      - ${HOME}/projects:/data:rw
+      # Host directory the inspection workflow may read. No default: the
+      # sentinel below does not exist, so a missing variable fails at start
+      # (create_host_path: false) instead of mounting an empty directory.
+      - type: bind
+        source: ${COMMANDER_READ_DIR:-./commander-mcp-server/.set-COMMANDER_READ_DIR}
+        target: /data/read
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     networks:
       - default
-      - mcp-kit
+  commander-exec:
+    profiles: ["commander-exec"]
+    build:
+      context: ./commander-mcp-server
+      dockerfile: Dockerfile
+    container_name: fusional-commander-exec
+    restart: unless-stopped
+    ports:
+      - 127.0.0.1:8119:8119
+    # Deliberately no env_file: only the variables named here exist in the container.
+    environment:
+      - TRANSPORT=http
+      - PORT=8119
+      - HOST=0.0.0.0
+      - COMMANDER_PROFILE=exec
+      - ALLOWED_ROOT=/data/scratch
+      - COMMANDER_WRITE_ROOTS=/data/scratch
+      - DEFAULT_SHELL=/bin/bash
+      # Separate key from `commander`; empty makes the server refuse to start.
+      - COMMANDER_API_KEY=${COMMANDER_EXEC_API_KEY:-}
+    volumes:
+      # Pre-create it, owned by uid 1000 (the container user), e.g.
+      #   install -d -m 700 -o 1000 -g 1000 "$COMMANDER_SCRATCH_DIR"
+      - type: bind
+        source: ${COMMANDER_SCRATCH_DIR:-./commander-mcp-server/.set-COMMANDER_SCRATCH_DIR}
+        target: /data/scratch
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - default
   fusional:
     image: fusional
     build:

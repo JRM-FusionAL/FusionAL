@@ -18,7 +18,7 @@ timeout/kill semantics, interactive stdin/stdout) before delivery — see
 
 ---
 
-## Tools (21)
+## Tools (21 in the exec profile; see Security model for what each profile registers)
 
 **Filesystem**
 | Tool | Does |
@@ -57,22 +57,39 @@ timeout/kill semantics, interactive stdin/stdout) before delivery — see
 
 ## Security model
 
-1. **`ALLOWED_ROOT`** — set once via env var at container start. This is the hard
-   ceiling. No tool, including `config_set_allowed_directories`, can ever move
-   filesystem or process `cwd` access outside it. Symlinks are resolved and
-   checked too, so a symlink inside the allowed root can't point you outside it.
-2. **Command blocklist** — `proc_start` checks every command against a regex
-   list before running it (fork bombs, `rm -rf /`, disk-wiping `dd`, `shutdown`,
-   piping `curl`/`wget` into `sh`, etc.). Additive only via
-   `config_add_blocked_command_pattern` — nothing removes the defaults.
-3. **Process lifetime cap** — every `proc_start` session is force-killed after
-   10 minutes regardless of what it's doing, so nothing can wedge the server open.
+1. **Profiles** — `COMMANDER_PROFILE` is set once at start and decides which
+   tools exist at all:
 
-None of this makes handing out shell + filesystem access *safe* in an absolute
-sense — it makes the blast radius bounded and visible. Point `ALLOWED_ROOT` at
-the narrowest directory that actually covers what you need this for, not `/`.
+   | Profile | Tools | Writes | Processes |
+   |---|---|---|---|
+   | `inspect` (HTTP default) | 7 read-only file tools + `config_get`, `config_set_allowed_directories` | none | none |
+   | `write` | + `fs_write_file`, `fs_edit_block`, `fs_create_directory`, `fs_move_file` | only inside `COMMANDER_WRITE_ROOTS` | none |
+   | `exec` | + all `proc_*` tools, `config_add_blocked_command_pattern` | only inside `COMMANDER_WRITE_ROOTS` | yes |
 
----
+   HTTP mode refuses to start in `write`/`exec` without `COMMANDER_WRITE_ROOTS`.
+   Local stdio defaults to `exec` with the whole root writable, as before.
+2. **`ALLOWED_ROOT`** — the hard ceiling, set once at start. No tool can widen
+   it. Symlinks are resolved and checked on every operation, including
+   creation of new paths under a symlinked ancestor and dangling symlinks.
+   Write operations additionally have to land inside a writable root, by real
+   path, so a link inside the scratch area cannot be used to write elsewhere.
+3. **Child environment** — processes never inherit Commander's environment.
+   They get `PATH, HOME, LANG, LANGUAGE, LC_ALL, LC_CTYPE, TZ, TERM` (when
+   present) plus any names the operator lists in `COMMANDER_CHILD_ENV_ALLOW`.
+   Secret-looking names and `COMMANDER_*` are refused even there, and caller
+   overrides are accepted only for allowlisted names.
+4. **Command blocklist** — `proc_start` checks commands against a regex list
+   (fork bombs, `rm -rf /`, disk-wiping `dd`, `shutdown`, `curl | sh`, ...).
+   It is a speed bump, not containment: a shell can do anything its user,
+   mounts and network allow. That is why `exec` is a separate, opt-in service
+   with one scratch mount and a read-only root filesystem.
+5. **Process lifetime cap** — every `proc_start` session is force-killed after
+   10 minutes.
+6. **HTTP key** — `/mcp` requires `X-API-Key` matching `COMMANDER_API_KEY`;
+   the server refuses to start without it.
+
+Point mounts at the narrowest directory that covers the workflow. Network
+egress from the container is not restricted by Commander itself.
 
 ## Running it
 
@@ -89,8 +106,16 @@ docker compose -f docker-compose.snippet.yaml build commander
 docker compose -f docker-compose.snippet.yaml up -d commander
 curl http://localhost:8108/health
 ```
-See `docker-compose.snippet.yaml` for the block to merge into your actual
-`/data/projects/FusionAL/compose.yaml`, and `.env.example` for the variables.
+See `docker-compose.snippet.yaml` for the blocks to merge into your actual
+compose file (`commander` = inspect profile with a read-only mount;
+`commander-exec` = opt-in exec profile with one scratch mount), and
+`.env.example` for the variables. There is no default host path: set
+`COMMANDER_READ_DIR` (and, for exec, `COMMANDER_SCRATCH_DIR` and
+`COMMANDER_EXEC_API_KEY`) or the container will not start.
+
+Tests: `npm test` (unit tests for the path guard, profiles and child
+environment, plus end-to-end checks against the real HTTP entry point).
+Smoke test against a running instance: `COMMANDER_API_KEY=... ./smoke-test.sh URL`.
 
 Default port is **8108** — 8107 is already `recall` in your compose file.
 
