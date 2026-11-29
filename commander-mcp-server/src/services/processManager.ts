@@ -1,6 +1,8 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { MAX_PROCESS_TIMEOUT_MS, SESSION_TTL_MS } from "../constants.js";
 import type { ProcessSession } from "../types.js";
+import { buildChildEnv } from "../childEnv.js";
+import { assertExecEnabled } from "../profile.js";
 
 interface ManagedSession extends ProcessSession {
   child: ChildProcessWithoutNullStreams;
@@ -35,12 +37,17 @@ export interface StartProcessArgs {
  * long-running commands, and can write_process_input for interactive ones.
  */
 export function startProcess(args: StartProcessArgs): ProcessSession {
+  // Second gate behind tool registration: no code path launches a process
+  // unless the exec profile was explicitly enabled.
+  assertExecEnabled();
   const { command, cwd, shell, env } = args;
+  // Throws ChildEnvError before anything is spawned if an override is not allowed.
+  const childEnv = buildChildEnv({ overrides: env });
   const timeoutMs = Math.min(args.timeoutMs, MAX_PROCESS_TIMEOUT_MS);
 
   const child = spawn(shell, ["-c", command], {
     cwd,
-    env: { ...process.env, ...env },
+    env: childEnv,
     stdio: ["pipe", "pipe", "pipe"],
   });
 

@@ -12,6 +12,9 @@ import {
 } from "../services/processManager.js";
 import { resolveSafePath, assertCommandAllowed, CommandBlockedError, getConfig } from "../security.js";
 import { CHARACTER_LIMIT, MAX_PROCESS_TIMEOUT_MS } from "../constants.js";
+import { buildChildEnv, ChildEnvError } from "../childEnv.js";
+import { assertExecEnabled } from "../profile.js";
+import { getWriteRoots } from "../security.js";
 
 const execAsync = promisify(exec);
 
@@ -21,6 +24,7 @@ function truncate(text: string, limit = CHARACTER_LIMIT): string {
 }
 
 export function registerProcessTools(server: McpServer): void {
+  assertExecEnabled(); // callers must check the profile before registering these
   server.registerTool(
     "proc_start",
     {
@@ -53,7 +57,7 @@ Error Handling:
       try {
         assertCommandAllowed(command);
         const cfg = getConfig();
-        const resolvedCwd = cwd ? resolveSafePath(cwd) : cfg.allowedDirectories[0];
+        const resolvedCwd = cwd ? resolveSafePath(cwd) : (getWriteRoots()[0] ?? cfg.allowedDirectories[0]);
         // timeout_ms controls how long THIS CALL waits before returning —
         // it is NOT the process's kill timer. Interactive/long-running
         // sessions (proc_write_input, polling proc_read_output) need the
@@ -86,7 +90,7 @@ Error Handling:
         };
         return { content: [{ type: "text", text: JSON.stringify(output, null, 2) }], structuredContent: output };
       } catch (err) {
-        const msg = err instanceof CommandBlockedError || (err as Error)?.name === "PathAccessError" ? (err as Error).message : `Error: ${(err as Error).message}`;
+        const msg = err instanceof CommandBlockedError || err instanceof ChildEnvError || (err as Error)?.name === "PathAccessError" ? (err as Error).message : `Error: ${(err as Error).message}`;
         return { content: [{ type: "text", text: msg }], isError: true };
       }
     }
@@ -234,7 +238,7 @@ Returns: Raw 'ps aux' style text output, truncated if very large.`,
     },
     async () => {
       try {
-        const { stdout } = await execAsync("ps aux", { timeout: 5000, maxBuffer: 5_000_000 });
+        const { stdout } = await execAsync("ps aux", { timeout: 5000, maxBuffer: 5_000_000, env: buildChildEnv() });
         return { content: [{ type: "text", text: truncate(stdout) }] };
       } catch (err) {
         return { content: [{ type: "text", text: `Error running ps: ${(err as Error).message}` }], isError: true };

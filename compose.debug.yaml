@@ -8,3 +8,10 @@ services:
     ports:
       - 8009:8009
       - 5678:5678
+  # Commander gets no debug ports and no relaxed settings in this override.
+  # The pin below only restates the base file so a debug run can never start it
+  # with more than the read-only inspect profile; `commander-exec` stays opt-in
+  # through its own compose profile and is not touched here.
+  commander:
+    environment:
+      - COMMANDER_PROFILE=inspect

@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { resolveSafePath, PathAccessError } from "../security.js";
 import { CHARACTER_LIMIT } from "../constants.js";
+import type { Capabilities } from "../profile.js";
 import type { DirectoryEntry, FileInfo } from "../types.js";
 
 function truncate(text: string, limit = CHARACTER_LIMIT): string {
@@ -67,7 +68,8 @@ async function walk(
   }
 }
 
-export function registerFilesystemTools(server: McpServer): void {
+/** Read-only tools: registered in every profile. */
+function registerReadTools(server: McpServer): void {
   server.registerTool(
     "fs_list_directory",
     {
@@ -199,169 +201,6 @@ Returns: JSON array of { path, content } or { path, error } per file. Each file'
         })
       );
       return { content: [{ type: "text", text: truncate(JSON.stringify(results, null, 2)) }], structuredContent: { results } };
-    }
-  );
-
-  server.registerTool(
-    "fs_write_file",
-    {
-      title: "Write File",
-      description: `Write or append text content to a file. Creates parent directories if needed.
-
-Args:
-  - path (string): File to write.
-  - content (string): Text content to write.
-  - mode ('rewrite' | 'append'): 'rewrite' replaces the entire file (default), 'append' adds to the end.
-
-Returns: Confirmation with bytes written.
-
-Error Handling:
-  - "Access denied" if outside allowed directories.
-  - For large content, prefer several 'append' calls over one giant 'rewrite' call to stay within response limits.`,
-      inputSchema: {
-        path: z.string().describe("File path to write"),
-        content: z.string().describe("Content to write"),
-        mode: z.enum(["rewrite", "append"]).default("rewrite").describe("Write mode"),
-      },
-      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
-    },
-    async ({ path: filePath, content, mode }) => {
-      try {
-        const abs = resolveSafePath(filePath);
-        await fs.mkdir(path.dirname(abs), { recursive: true });
-        if (mode === "append") {
-          await fs.appendFile(abs, content, "utf8");
-        } else {
-          await fs.writeFile(abs, content, "utf8");
-        }
-        const output = { path: abs, mode, bytesWritten: Buffer.byteLength(content, "utf8") };
-        return { content: [{ type: "text", text: JSON.stringify(output) }], structuredContent: output };
-      } catch (err) {
-        return { content: [{ type: "text", text: errText(err) }], isError: true };
-      }
-    }
-  );
-
-  server.registerTool(
-    "fs_edit_block",
-    {
-      title: "Edit File (Search & Replace)",
-      description: `Make a surgical edit to a file by replacing an exact block of text with new text, without rewriting the whole file. This is the preferred way to make small changes to large files.
-
-Args:
-  - path (string): File to edit.
-  - old_str (string): Exact text to find. Must match exactly once in the file, including whitespace/indentation.
-  - new_str (string): Text to replace it with.
-  - replace_all (boolean, optional): If true, replaces every occurrence instead of requiring exactly one match (default false).
-
-Returns: Confirmation with number of replacements made.
-
-Error Handling:
-  - "No match found" if old_str isn't present verbatim — re-read the file with fs_read_file to get exact current content/whitespace.
-  - "Ambiguous match: N occurrences found" if old_str isn't unique and replace_all wasn't set — include more surrounding context in old_str.`,
-      inputSchema: {
-        path: z.string().describe("File path to edit"),
-        old_str: z.string().min(1).describe("Exact text to find and replace"),
-        new_str: z.string().describe("Replacement text"),
-        replace_all: z.boolean().default(false).describe("Replace all occurrences instead of requiring exactly one"),
-      },
-      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
-    },
-    async ({ path: filePath, old_str, new_str, replace_all }) => {
-      try {
-        const abs = resolveSafePath(filePath);
-        const original = await fs.readFile(abs, "utf8");
-        const occurrences = original.split(old_str).length - 1;
-
-        if (occurrences === 0) {
-          return {
-            content: [{ type: "text", text: `No match found for old_str in ${filePath}. Re-read the file to confirm exact current content, including whitespace.` }],
-            isError: true,
-          };
-        }
-        if (occurrences > 1 && !replace_all) {
-          return {
-            content: [
-              {
-                type: "text",
-                text: `Ambiguous match: ${occurrences} occurrences of old_str found in ${filePath}. Either include more context in old_str to make it unique, or pass replace_all: true.`,
-              },
-            ],
-            isError: true,
-          };
-        }
-
-        const updated = replace_all ? original.split(old_str).join(new_str) : original.replace(old_str, new_str);
-        await fs.writeFile(abs, updated, "utf8");
-        const output = { path: abs, replacements: replace_all ? occurrences : 1 };
-        return { content: [{ type: "text", text: JSON.stringify(output) }], structuredContent: output };
-      } catch (err) {
-        return { content: [{ type: "text", text: errText(err) }], isError: true };
-      }
-    }
-  );
-
-  server.registerTool(
-    "fs_create_directory",
-    {
-      title: "Create Directory",
-      description: `Create a directory, including any missing parent directories (like mkdir -p).
-
-Args:
-  - path (string): Directory path to create.
-
-Returns: Confirmation of the created path.`,
-      inputSchema: { path: z.string().describe("Directory path to create") },
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    },
-    async ({ path: dirPath }) => {
-      try {
-        const abs = resolveSafePath(dirPath);
-        await fs.mkdir(abs, { recursive: true });
-        return { content: [{ type: "text", text: JSON.stringify({ created: abs }) }] };
-      } catch (err) {
-        return { content: [{ type: "text", text: errText(err) }], isError: true };
-      }
-    }
-  );
-
-  server.registerTool(
-    "fs_move_file",
-    {
-      title: "Move or Rename File",
-      description: `Move or rename a file or directory.
-
-Args:
-  - source (string): Current path.
-  - destination (string): New path. Parent directories are created if needed.
-
-Returns: Confirmation of the move.
-
-Error Handling:
-  - Both source and destination must resolve inside the allowed directories.
-  - Fails if destination already exists (no silent overwrite) — use fs_write_file or delete first if overwrite is intended.`,
-      inputSchema: {
-        source: z.string().describe("Current file/directory path"),
-        destination: z.string().describe("New file/directory path"),
-      },
-      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
-    },
-    async ({ source, destination }) => {
-      try {
-        const absSrc = resolveSafePath(source);
-        const absDst = resolveSafePath(destination);
-        try {
-          await fs.access(absDst);
-          return { content: [{ type: "text", text: `Error: destination '${destination}' already exists. Refusing to overwrite silently.` }], isError: true };
-        } catch {
-          /* good, doesn't exist */
-        }
-        await fs.mkdir(path.dirname(absDst), { recursive: true });
-        await fs.rename(absSrc, absDst);
-        return { content: [{ type: "text", text: JSON.stringify({ moved: { from: absSrc, to: absDst } }) }] };
-      } catch (err) {
-        return { content: [{ type: "text", text: errText(err) }], isError: true };
-      }
     }
   );
 
@@ -504,4 +343,175 @@ Returns: JSON array of { file, line, text } for each match. Binary files are ski
       }
     }
   );
+}
+
+/** Mutating tools: registered only in the write and exec profiles. The path guard re-checks writable roots on every call. */
+function registerWriteTools(server: McpServer): void {
+  server.registerTool(
+    "fs_write_file",
+    {
+      title: "Write File",
+      description: `Write or append text content to a file. Creates parent directories if needed.
+
+Args:
+  - path (string): File to write.
+  - content (string): Text content to write.
+  - mode ('rewrite' | 'append'): 'rewrite' replaces the entire file (default), 'append' adds to the end.
+
+Returns: Confirmation with bytes written.
+
+Error Handling:
+  - "Access denied" if outside allowed directories.
+  - For large content, prefer several 'append' calls over one giant 'rewrite' call to stay within response limits.`,
+      inputSchema: {
+        path: z.string().describe("File path to write"),
+        content: z.string().describe("Content to write"),
+        mode: z.enum(["rewrite", "append"]).default("rewrite").describe("Write mode"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    },
+    async ({ path: filePath, content, mode }) => {
+      try {
+        const abs = resolveSafePath(filePath, "write");
+        await fs.mkdir(path.dirname(abs), { recursive: true });
+        if (mode === "append") {
+          await fs.appendFile(abs, content, "utf8");
+        } else {
+          await fs.writeFile(abs, content, "utf8");
+        }
+        const output = { path: abs, mode, bytesWritten: Buffer.byteLength(content, "utf8") };
+        return { content: [{ type: "text", text: JSON.stringify(output) }], structuredContent: output };
+      } catch (err) {
+        return { content: [{ type: "text", text: errText(err) }], isError: true };
+      }
+    }
+  );
+
+  server.registerTool(
+    "fs_edit_block",
+    {
+      title: "Edit File (Search & Replace)",
+      description: `Make a surgical edit to a file by replacing an exact block of text with new text, without rewriting the whole file. This is the preferred way to make small changes to large files.
+
+Args:
+  - path (string): File to edit.
+  - old_str (string): Exact text to find. Must match exactly once in the file, including whitespace/indentation.
+  - new_str (string): Text to replace it with.
+  - replace_all (boolean, optional): If true, replaces every occurrence instead of requiring exactly one match (default false).
+
+Returns: Confirmation with number of replacements made.
+
+Error Handling:
+  - "No match found" if old_str isn't present verbatim — re-read the file with fs_read_file to get exact current content/whitespace.
+  - "Ambiguous match: N occurrences found" if old_str isn't unique and replace_all wasn't set — include more surrounding context in old_str.`,
+      inputSchema: {
+        path: z.string().describe("File path to edit"),
+        old_str: z.string().min(1).describe("Exact text to find and replace"),
+        new_str: z.string().describe("Replacement text"),
+        replace_all: z.boolean().default(false).describe("Replace all occurrences instead of requiring exactly one"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    },
+    async ({ path: filePath, old_str, new_str, replace_all }) => {
+      try {
+        const abs = resolveSafePath(filePath, "write");
+        const original = await fs.readFile(abs, "utf8");
+        const occurrences = original.split(old_str).length - 1;
+
+        if (occurrences === 0) {
+          return {
+            content: [{ type: "text", text: `No match found for old_str in ${filePath}. Re-read the file to confirm exact current content, including whitespace.` }],
+            isError: true,
+          };
+        }
+        if (occurrences > 1 && !replace_all) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: `Ambiguous match: ${occurrences} occurrences of old_str found in ${filePath}. Either include more context in old_str to make it unique, or pass replace_all: true.`,
+              },
+            ],
+            isError: true,
+          };
+        }
+
+        const updated = replace_all ? original.split(old_str).join(new_str) : original.replace(old_str, new_str);
+        await fs.writeFile(abs, updated, "utf8");
+        const output = { path: abs, replacements: replace_all ? occurrences : 1 };
+        return { content: [{ type: "text", text: JSON.stringify(output) }], structuredContent: output };
+      } catch (err) {
+        return { content: [{ type: "text", text: errText(err) }], isError: true };
+      }
+    }
+  );
+
+  server.registerTool(
+    "fs_create_directory",
+    {
+      title: "Create Directory",
+      description: `Create a directory, including any missing parent directories (like mkdir -p).
+
+Args:
+  - path (string): Directory path to create.
+
+Returns: Confirmation of the created path.`,
+      inputSchema: { path: z.string().describe("Directory path to create") },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ path: dirPath }) => {
+      try {
+        const abs = resolveSafePath(dirPath, "write");
+        await fs.mkdir(abs, { recursive: true });
+        return { content: [{ type: "text", text: JSON.stringify({ created: abs }) }] };
+      } catch (err) {
+        return { content: [{ type: "text", text: errText(err) }], isError: true };
+      }
+    }
+  );
+
+  server.registerTool(
+    "fs_move_file",
+    {
+      title: "Move or Rename File",
+      description: `Move or rename a file or directory.
+
+Args:
+  - source (string): Current path.
+  - destination (string): New path. Parent directories are created if needed.
+
+Returns: Confirmation of the move.
+
+Error Handling:
+  - Both source and destination must resolve inside the allowed directories.
+  - Fails if destination already exists (no silent overwrite) — use fs_write_file or delete first if overwrite is intended.`,
+      inputSchema: {
+        source: z.string().describe("Current file/directory path"),
+        destination: z.string().describe("New file/directory path"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    },
+    async ({ source, destination }) => {
+      try {
+        const absSrc = resolveSafePath(source, "write");
+        const absDst = resolveSafePath(destination, "write");
+        try {
+          await fs.access(absDst);
+          return { content: [{ type: "text", text: `Error: destination '${destination}' already exists. Refusing to overwrite silently.` }], isError: true };
+        } catch {
+          /* good, doesn't exist */
+        }
+        await fs.mkdir(path.dirname(absDst), { recursive: true });
+        await fs.rename(absSrc, absDst);
+        return { content: [{ type: "text", text: JSON.stringify({ moved: { from: absSrc, to: absDst } }) }] };
+      } catch (err) {
+        return { content: [{ type: "text", text: errText(err) }], isError: true };
+      }
+    }
+  );
+}
+
+export function registerFilesystemTools(server: McpServer, caps: Capabilities): void {
+  registerReadTools(server);
+  if (caps.write) registerWriteTools(server);
 }
