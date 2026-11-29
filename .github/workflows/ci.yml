@@ -90,6 +90,11 @@ jobs:
           cd core
           python -m pytest test_fusional.py -v
 
+      - name: Verify gateway credential boundaries
+        run: |
+          PYTHONPATH="$PWD:$PWD/core:$PWD/core/common" python -m pytest -q core/test_security_boundaries.py core/test_recall_proxy.py
+          PYTHONPATH="$PWD/core/common" python -m pytest -q core/common/test_security_common.py
+
   docker-build:
     name: Docker Build
     runs-on: ubuntu-latest

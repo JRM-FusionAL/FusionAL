@@ -27,32 +27,13 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
-# --- Security module: cross-platform path resolution ---
-_this_file = Path(__file__).resolve()
-_SECURITY_CANDIDATES = [
-    _this_file.parent / "common",
-    Path.home() / "Projects" / "mcp-consulting-kit" / "showcase-servers" / "common",
-    Path.home() / "projects" / "mcp-consulting-kit" / "showcase-servers" / "common",
-    Path.home() / "mcp-consulting-kit" / "showcase-servers" / "common",
-]
-
-if len(_this_file.parents) > 2:
-    _SECURITY_CANDIDATES.append(
-        _this_file.parents[2] / "mcp-consulting-kit" / "showcase-servers" / "common"
-    )
-
-if len(_this_file.parents) > 3:
-    _SECURITY_CANDIDATES.append(
-        _this_file.parents[3] / "mcp-consulting-kit" / "showcase-servers" / "common"
-    )
-
-for _candidate in _SECURITY_CANDIDATES:
-    if _candidate.exists() and str(_candidate) not in sys.path:
-        sys.path.insert(0, str(_candidate))
-        break
+# The vendored helpers also use absolute imports for tracing and rate limits.
+_common_dir = str(Path(__file__).resolve().parent / "common")
+if _common_dir not in sys.path:
+    sys.path.insert(0, _common_dir)
 
 try:
-    from security import (
+    from .common.security import (
         configure_cors,
         configure_observability,
         enforce_rate_limit,
@@ -153,17 +134,8 @@ if os.path.isdir(_wk_dir):
     app.mount("/.well-known", StaticFiles(directory=_wk_dir), name="well-known")
 
 
-def _auth():
-    pass
-
-
-def _rate():
-    pass
-
-
-if _SECURITY_ENABLED:
-    _auth = verify_api_key
-    _rate = enforce_rate_limit
+_auth = verify_api_key
+_rate = enforce_rate_limit
 
 
 # ── Models ───────────────────────────────────────────────────────────��[...]
