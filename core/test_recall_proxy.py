@@ -18,7 +18,8 @@ def _tool(name):
 @pytest.fixture(autouse=True)
 def _reset(monkeypatch):
     monkeypatch.setattr(mt, "_recall_key_warned", False)
-    monkeypatch.setenv("SHOWCASE_MCP_API_KEY", "showcase-key")
+    monkeypatch.setenv("FUSIONAL_BI_ORIGIN", "http://127.0.0.1:8101")
+    monkeypatch.setenv("FUSIONAL_BI_READ_KEY", "showcase-key")
     for n in [n for n in mt.mcp._tool_manager._tools if n.startswith(("recall_", "bi_"))]:
         del mt.mcp._tool_manager._tools[n]
     yield
@@ -41,6 +42,7 @@ def test_other_servers_do_not_get_recall_key(monkeypatch):
     bi = mt._downstream_client("business-intelligence-mcp", 5.0, "http://127.0.0.1:8101/mcp")
     assert "authorization" not in bi.headers
     assert bi.headers["x-api-key"] == "showcase-key"
+    assert bi.follow_redirects is False
     kb = mt._downstream_client("kb-server", 5.0, "http://127.0.0.1:8108/mcp")
     assert "authorization" not in kb.headers and "x-api-key" not in kb.headers
 
@@ -117,3 +119,59 @@ def test_proxy_fn_refuses_non_allowlisted_recall_tool():
     fn = mt._make_proxy_fn(RECALL_URL, "remember", "recall_remember", "fusional-recall")
     with pytest.raises(PermissionError):
         asyncio.run(fn(text="x"))
+
+
+def test_showcase_origin_must_match_explicit_approval(monkeypatch):
+    monkeypatch.setenv("FUSIONAL_BI_ORIGIN", "http://127.0.0.1:8101")
+    monkeypatch.setenv("FUSIONAL_BI_READ_KEY", KEY)
+    with pytest.raises(RuntimeError, match="origin is not approved"):
+        mt._downstream_client("business-intelligence-mcp", 5.0, "http://evil.example:8101/mcp")
+    with pytest.raises(RuntimeError, match="origin is not approved"):
+        mt._downstream_client("business-intelligence-mcp", 5.0, "http://127.0.0.1:8101.evil/mcp")
+    monkeypatch.setenv("FUSIONAL_BI_ORIGIN", "http://bad host:8101")
+    with pytest.raises(RuntimeError, match="origin is not approved"):
+        mt._downstream_client("business-intelligence-mcp", 5.0, "http://bad host:8101/mcp")
+    monkeypatch.setenv("FUSIONAL_BI_ORIGIN", "http://127.0.0.1:8101/unreviewed-path")
+    with pytest.raises(RuntimeError, match="must be an origin"):
+        mt._downstream_client("business-intelligence-mcp", 5.0, "http://127.0.0.1:8101/mcp")
+
+
+def test_read_key_cannot_be_selected_for_write_and_unknown_tools_are_denied(monkeypatch):
+    monkeypatch.setenv("FUSIONAL_API_ORIGIN", "http://127.0.0.1:8102")
+    monkeypatch.setenv("FUSIONAL_API_READ_KEY", "read-only-synthetic")
+    monkeypatch.delenv("FUSIONAL_API_WRITE_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="FUSIONAL_API_WRITE_KEY is required"):
+        mt._downstream_client("api-integration-hub", 5.0, "http://127.0.0.1:8102/mcp", "write")
+    assert mt._tool_access("api-integration-hub", "stripe_customer_lookup") == "read"
+    assert mt._tool_access("api-integration-hub", "slack_send") == "write"
+    with pytest.raises(PermissionError, match="no approved access role"):
+        mt._tool_access("api-integration-hub", "future_mutating_tool")
+
+
+def test_write_tool_uses_separate_write_key(monkeypatch):
+    monkeypatch.setenv("FUSIONAL_API_ORIGIN", "http://127.0.0.1:8102")
+    monkeypatch.setenv("FUSIONAL_API_WRITE_KEY", "write-only-synthetic")
+    client = mt._downstream_client("api-integration-hub", 5.0, "http://127.0.0.1:8102/mcp", "write")
+    try:
+        assert client.headers["x-api-key"] == "write-only-synthetic"
+        assert client.follow_redirects is False
+    finally:
+        asyncio.run(client.aclose())
+
+
+def test_intelligence_research_tools_are_explicit_read_only(monkeypatch):
+    monkeypatch.setenv("FUSIONAL_INTELLIGENCE_ORIGIN", "http://127.0.0.1:8104")
+    monkeypatch.setenv("FUSIONAL_INTELLIGENCE_READ_KEY", "intelligence-read-synthetic")
+    client = mt._downstream_client("intelligence-mcp", 5.0, "http://127.0.0.1:8104/mcp")
+    try:
+        assert client.headers["x-api-key"] == "intelligence-read-synthetic"
+        assert client.follow_redirects is False
+    finally:
+        asyncio.run(client.aclose())
+    for name in (
+        "intelligence_get_hot_topics", "intelligence_find_business_leads",
+        "intelligence_get_trending_repos", "intelligence_daily_pulse",
+    ):
+        assert mt._tool_access("intelligence-mcp", name) == "read"
+    with pytest.raises(PermissionError):
+        mt._tool_access("intelligence-mcp", "future_tool")

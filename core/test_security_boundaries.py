@@ -49,11 +49,13 @@ def test_generated_server_cannot_opt_out_of_sandbox(monkeypatch):
     assert response.status_code == 400
 
 
-def test_showcase_proxy_sends_its_interservice_key(monkeypatch):
-    monkeypatch.setenv("SHOWCASE_MCP_API_KEY", "showcase-test-key")
-    client = _downstream_client("api-integration-hub", 5.0)
+def test_showcase_proxy_requires_explicit_origin_and_scoped_key(monkeypatch):
+    monkeypatch.setenv("FUSIONAL_API_ORIGIN", "http://127.0.0.1:8102")
+    monkeypatch.setenv("FUSIONAL_API_READ_KEY", "api-read-test-key")
+    client = _downstream_client("api-integration-hub", 5.0, "http://127.0.0.1:8102/mcp")
     try:
-        assert client.headers["X-API-Key"] == "showcase-test-key"
+        assert client.headers["X-API-Key"] == "api-read-test-key"
+        assert client.follow_redirects is False
     finally:
         asyncio.run(client.aclose())
 
