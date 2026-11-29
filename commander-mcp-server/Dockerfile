@@ -1,8 +1,8 @@
 # --- build stage ---
 FROM node:22-slim AS build
 WORKDIR /app
-COPY package.json ./
-RUN npm install --no-audit --no-fund
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
 COPY tsconfig.json ./
 COPY src ./src
 RUN npm run build
@@ -15,10 +15,16 @@ ENV TRANSPORT=http
 ENV PORT=8108
 # ALLOWED_ROOT should be bind-mounted from the host (see docker-compose.snippet.yaml)
 ENV ALLOWED_ROOT=/data
+# Least capability unless the operator opts in (inspect | write | exec).
+ENV COMMANDER_PROFILE=inspect
 
-COPY package.json ./
-RUN npm install --omit=dev --no-audit --no-fund
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund
 COPY --from=build /app/dist ./dist
+
+# Run unprivileged; bind-mounted directories must be readable (and, for
+# writable roots, writable) by uid 1000.
+USER node
 
 EXPOSE 8108
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
