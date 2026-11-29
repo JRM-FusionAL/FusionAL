@@ -117,3 +117,37 @@ def test_proxy_fn_refuses_non_allowlisted_recall_tool():
     fn = mt._make_proxy_fn(RECALL_URL, "remember", "recall_remember", "fusional-recall")
     with pytest.raises(PermissionError):
         asyncio.run(fn(text="x"))
+
+
+def test_github_stage_binds_reader_to_receiver_and_preserves_other_clients(monkeypatch):
+    origin = "http://127.0.0.1:8105"
+    url = origin + "/mcp/"
+    monkeypatch.setenv("FUSIONAL_GITHUB_ORIGIN", origin)
+    monkeypatch.setenv("FUSIONAL_GITHUB_READ_KEY", "github-reader-fixture")
+    client = mt._downstream_client("github-mcp-safe", 5.0, url)
+    try:
+        assert client.headers["x-api-key"] == "github-reader-fixture"
+        assert not client.follow_redirects
+        assert not client.trust_env
+    finally:
+        asyncio.run(client.aclose())
+    with pytest.raises(RuntimeError, match="not approved"):
+        mt._downstream_client("github-mcp-safe", 5.0, "http://127.0.0.1:8101/mcp/")
+    monkeypatch.delenv("FUSIONAL_GITHUB_READ_KEY")
+    with pytest.raises(RuntimeError, match="FUSIONAL_GITHUB_READ_KEY"):
+        mt._downstream_client("github-mcp-safe", 5.0, url)
+
+
+def test_github_stage_only_registers_reviewed_reads(monkeypatch):
+    origin = "http://127.0.0.1:8105"
+    monkeypatch.setenv("FUSIONAL_GITHUB_ORIGIN", origin)
+    monkeypatch.setenv("FUSIONAL_GITHUB_READ_KEY", "github-reader-fixture")
+    seen = []
+    reads = ["list_issues", "bulk_analyze_issues", "get_rate_limit_status"]
+    _patch_upstream(monkeypatch, {origin + "/mcp/": reads + ["create_issue", "future_tool"]}, seen)
+    asyncio.run(mt.register_downstream_tools({"github-mcp-safe": {"native_url": origin}}))
+    assert {n for n in mt.mcp._tool_manager._tools if n.startswith("github_")} == {"github_" + n for n in reads}
+    assert dict(seen)[origin + "/mcp/"]["x-api-key"] == "github-reader-fixture"
+    fn = mt._make_proxy_fn(origin + "/mcp/", "create_issue", "github_create_issue", "github-mcp-safe")
+    with pytest.raises(PermissionError):
+        asyncio.run(fn())

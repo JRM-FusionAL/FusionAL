@@ -49,7 +49,12 @@ _RECALL_SERVER = "fusional-recall"
 _RECALL_ORIGINS = frozenset({"http://127.0.0.1:8107", "http://host.docker.internal:8107"})
 # Explicit allowlist per upstream; a new upstream tool (e.g. a write tool) is
 # NOT exposed until it is added here.
-_TOOL_ALLOWLIST = {_RECALL_SERVER: frozenset({"recall", "get", "list_recent", "verify"})}
+_GITHUB_SERVER = "github-mcp-safe"
+_GITHUB_ORIGIN = "http://127.0.0.1:8105"
+_TOOL_ALLOWLIST = {
+    _RECALL_SERVER: frozenset({"recall", "get", "list_recent", "verify"}),
+    _GITHUB_SERVER: frozenset({"list_issues", "bulk_analyze_issues", "get_rate_limit_status"}),
+}
 _recall_key_warned = False
 
 
@@ -67,6 +72,16 @@ def _downstream_client(server_name: str, timeout: float, mcp_url: str | None = N
     global _recall_key_warned
     headers = {}
     follow_redirects = True
+    if server_name == _GITHUB_SERVER:
+        # Bind this staged credential to the native receiver and its canonical MCP path.
+        if os.getenv("FUSIONAL_GITHUB_ORIGIN") != _GITHUB_ORIGIN or mcp_url != f"{_GITHUB_ORIGIN}/mcp/":
+            raise RuntimeError("GitHub receiver origin or MCP endpoint is not approved")
+        key = os.getenv("FUSIONAL_GITHUB_READ_KEY", "").strip()
+        if not key:
+            raise RuntimeError("FUSIONAL_GITHUB_READ_KEY is required for the GitHub receiver")
+        return httpx.AsyncClient(
+            timeout=timeout, follow_redirects=False, trust_env=False, headers={"X-API-Key": key},
+        )
     if server_name in _PROTECTED_SHOWCASE:
         key = os.getenv("SHOWCASE_MCP_API_KEY", "").strip()
         if not key:
@@ -329,7 +344,7 @@ async def register_downstream_tools(registry: dict) -> None:
         if not base_url:
             continue
 
-        mcp_url = base_url + "/mcp"
+        mcp_url = base_url + ("/mcp/" if server_name == _GITHUB_SERVER else "/mcp")
         namespace = _server_namespace(server_name)
 
         try:
