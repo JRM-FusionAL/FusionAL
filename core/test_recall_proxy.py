@@ -20,10 +20,10 @@ def _reset(monkeypatch):
     monkeypatch.setattr(mt, "_recall_key_warned", False)
     monkeypatch.setenv("FUSIONAL_BI_ORIGIN", "http://127.0.0.1:8101")
     monkeypatch.setenv("FUSIONAL_BI_READ_KEY", "showcase-key")
-    for n in [n for n in mt.mcp._tool_manager._tools if n.startswith(("recall_", "bi_"))]:
+    for n in [n for n in mt.mcp._tool_manager._tools if n.startswith(("recall_", "bi_", "api_", "github_"))]:
         del mt.mcp._tool_manager._tools[n]
     yield
-    for n in [n for n in mt.mcp._tool_manager._tools if n.startswith(("recall_", "bi_"))]:
+    for n in [n for n in mt.mcp._tool_manager._tools if n.startswith(("recall_", "bi_", "api_", "github_"))]:
         del mt.mcp._tool_manager._tools[n]
 
 
@@ -98,7 +98,7 @@ def test_registered_recall_tools_exclude_remember_and_unknown(monkeypatch):
     _patch_upstream(
         monkeypatch,
         {RECALL_URL: ["recall", "get", "list_recent", "verify", "remember", "forget_all"],
-         "http://127.0.0.1:8101/mcp": ["nl_query"]},
+         "http://127.0.0.1:8101/mcp/": ["nl_query"]},
         seen,
     )
     registry = {
@@ -112,7 +112,33 @@ def test_registered_recall_tools_exclude_remember_and_unknown(monkeypatch):
     assert "recall_forget_all" not in names
     by_url = dict(seen)
     assert by_url[RECALL_URL]["authorization"] == f"Bearer {KEY}"
-    assert "authorization" not in by_url["http://127.0.0.1:8101/mcp"]
+    assert "authorization" not in by_url["http://127.0.0.1:8101/mcp/"]
+
+
+def test_registration_hides_write_tools_without_write_credentials(monkeypatch):
+    monkeypatch.setenv("FUSIONAL_API_ORIGIN", "http://127.0.0.1:8102")
+    monkeypatch.setenv("FUSIONAL_API_READ_KEY", "api-read-synthetic")
+    monkeypatch.delenv("FUSIONAL_API_WRITE_KEY", raising=False)
+    monkeypatch.setenv("FUSIONAL_GITHUB_ORIGIN", "http://127.0.0.1:8105")
+    monkeypatch.setenv("FUSIONAL_GITHUB_READ_KEY", "github-read-synthetic")
+    monkeypatch.delenv("FUSIONAL_GITHUB_WRITE_KEY", raising=False)
+    seen = []
+    _patch_upstream(
+        monkeypatch,
+        {
+            "http://127.0.0.1:8102/mcp/": ["slack_send", "github_create_issue", "stripe_customer_lookup"],
+            "http://127.0.0.1:8105/mcp/": ["list_issues", "bulk_analyze_issues", "get_rate_limit_status", "create_issue"],
+        },
+        seen,
+    )
+    registry = {
+        "api-integration-hub": {"native_url": "http://127.0.0.1:8102"},
+        "github-mcp-safe": {"native_url": "http://127.0.0.1:8105"},
+    }
+    asyncio.run(mt.register_downstream_tools(registry))
+    names = set(mt.mcp._tool_manager._tools)
+    assert {"api_stripe_customer_lookup", "github_list_issues", "github_bulk_analyze_issues", "github_get_rate_limit_status"} <= names
+    assert not {"api_slack_send", "api_github_create_issue", "github_create_issue"} & names
 
 
 def test_proxy_fn_refuses_non_allowlisted_recall_tool():

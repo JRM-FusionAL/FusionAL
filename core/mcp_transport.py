@@ -427,7 +427,11 @@ async def register_downstream_tools(registry: dict) -> None:
         if not base_url:
             continue
 
-        mcp_url = base_url + "/mcp"
+        # Showcase apps mount the Streamable HTTP transport at `/mcp/`. Resolve
+        # that canonical path directly because protected clients refuse redirects.
+        # Preserve the existing endpoint for non-showcase clients that follow redirects.
+        mcp_path = "/mcp/" if server_name in _PROTECTED_SHOWCASE else "/mcp"
+        mcp_url = base_url + mcp_path
         namespace = _server_namespace(server_name)
 
         try:
@@ -458,10 +462,15 @@ async def register_downstream_tools(registry: dict) -> None:
                     continue
                 if server_name in _PROTECTED_SHOWCASE:
                     try:
-                        _tool_access(server_name, tool.name)
+                        access = _tool_access(server_name, tool.name)
                     except PermissionError:
                         logger.warning("proxy.skip_tool server=%s tool=%s reason=unclassified", server_name, tool.name)
                         continue
+                    if access == "write":
+                        write_key_env = _SHOWCASE_WRITE_KEYS.get(server_name)
+                        if not write_key_env or not os.getenv(write_key_env, "").strip():
+                            logger.info("proxy.skip_tool server=%s tool=%s reason=write_disabled", server_name, tool.name)
+                            continue
                 proxied_name = _proxy_tool_name(namespace, tool.name)
                 if proxied_name in existing_names:
                     continue
