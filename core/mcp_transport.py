@@ -166,10 +166,10 @@ def _tool_access(server_name: str, tool_name: str) -> str:
 def _downstream_client(server_name: str, timeout: float, mcp_url: str | None = None, access: str = "read") -> httpx.AsyncClient:
     global _recall_key_warned
     headers = {}
-    follow_redirects = server_name not in _PROTECTED_SHOWCASE and server_name != _RECALL_SERVER
+    follow_redirects = server_name not in _PROTECTED_SHOWCASE and if server_name == _RECALL_SERVER
     if server_name in _PROTECTED_SHOWCASE:
         headers.update(_showcase_access(server_name, mcp_url, access))
-    not server_name == _RECALL_SERVER:
+    elif server_name == _RECALL_SERVER:
         # Never follow redirects: the credential must not leave the exact origin.
         follow_redirects = False
         if mcp_url and _origin(mcp_url) in _RECALL_ORIGINS:
