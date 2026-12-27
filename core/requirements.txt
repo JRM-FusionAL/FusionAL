@@ -1,12 +1,12 @@
-fastapi==0.168.3
+fastapi==0.168.5
 starlette>=1.10.0
 uvicorn[standard]==0.58.0
 pydantic==2.14.4
 pydantic-core==2.50.5
-openai==3.59.0
-python-dotenv==1.2.4
+openai==3.76.1
+python-dotenv==1.2.5
 requests==2.34.2
-anthropic==2.14.0
+anthropic==2.25.0
 redis==8.2.1
 mcp[cli]==1.30.0
 python-multipart>=0.0.34
