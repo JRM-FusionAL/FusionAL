@@ -27,7 +27,7 @@ dependency-injector==4.49.1
 distro==1.9.0
 dnspython==2.9.2
 docstring_parser==0.18.0
-fastapi==0.168.4
+fastapi==0.168.5
 feedparser==6.0.14
 feedparser-sgmllib==2.2.0
 filelock==4.7.0
@@ -48,12 +48,12 @@ h11==0.16.0
 hf-xet==1.8.2
 honcho-ai==2.12.0
 httpcore==1.0.9
-httpcore2==2.18.1
+httpcore2==2.18.2
 httplib2==0.32.1
 httptools==0.9.0
 httpx==0.28.1
 httpx-sse==0.4.3
-httpx2==2.18.1
+httpx2==2.18.2
 huggingface_hub==2.8.0
 idna==3.22
 importlib_metadata==10.2.0
@@ -65,7 +65,7 @@ lazy-importer==0.1.0
 libipld==3.5.0
 librt==0.17.0
 lxml==6.2.1
-Markdown==3.11.4
+Markdown==3.11.5
 markdown-it-py==4.4.0
 Mastodon.py==2.4.0
 mcp==1.30.0
@@ -83,7 +83,7 @@ nemo-relay==0.11.3
 numpy==2.5.5
 oauthlib==4.0.1
 onnxruntime==1.32.0
-openai==3.76.0
+openai==3.76.1
 opentelemetry-api==1.46.2
 opentelemetry-exporter-otlp-proto-common==1.46.2
 opentelemetry-exporter-otlp-proto-http==1.46.2
@@ -118,7 +118,7 @@ pyparsing==3.3.4
 pytest==9.2.0
 pytest-asyncio==1.5.0
 python-dateutil==4.0.0
-python-dotenv==1.2.4
+python-dotenv==1.2.5
 python-magic==0.4.27
 python-multipart==0.0.37
 python-socks==3.2.2
@@ -129,7 +129,7 @@ referencing==0.37.0
 requests==2.34.2
 requests-oauthlib==2.0.0
 rich==15.0.0
-rpds-py==2026.9.1
+rpds-py==2026.12.2
 ruamel.yaml==0.19.1
 ruff==0.17.8
 sgmllib3k==1.0.0
